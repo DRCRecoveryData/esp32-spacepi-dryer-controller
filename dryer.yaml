@@ -212,6 +212,14 @@ touchscreen:
     on_touch:
       - lambda: |-
           int x = touch.x, y = touch.y;
+          if (!id(g_bl_on)) {
+            // waking tap: light the panel, don't fire the buttons
+            id(bl).turn_on();
+            id(g_bl_on) = true;
+            id(g_bl_last) = millis();
+            return;
+          }
+          id(g_bl_last) = millis();
           if (y >= 190 && y <= 240) {
             if (x >= 0 && x <= 108) id(start_script).execute();
             else if (x >= 108 && x <= 216) id(stop_script).execute();
@@ -448,6 +456,12 @@ globals:
   - id: g_stuck
     type: int
     initial_value: "0"
+  - id: g_bl_on
+    type: bool
+    initial_value: "true"
+  - id: g_bl_last
+    type: uint32_t
+    initial_value: "0"
 
 script:
   - id: start_script
@@ -505,6 +519,11 @@ interval:
   - interval: 1s
     then:
       - lambda: |-
+          if (id(g_bl_on) && millis() - id(g_bl_last) > 60000UL) {
+            // backlight sleeps after 60 s without a touch; first tap just wakes it
+            id(bl).turn_off();
+            id(g_bl_on) = false;
+          }
           const float TARGET_MIN = 35.0f;
           const float TARGET_MAX_NTC = 55.0f, TARGET_MAX_BME = 48.0f;
           const float SAFE_NTC = 58.0f, SAFE_BME = 52.0f;
