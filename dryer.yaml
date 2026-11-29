@@ -84,7 +84,7 @@ spi:
 display:
   - platform: ili9xxx
     id: tft
-    model: ST7789V
+    model: ILI9341
     spi_id: tft_spi
     cs_pin: GPIO15
     dc_pin: GPIO2
