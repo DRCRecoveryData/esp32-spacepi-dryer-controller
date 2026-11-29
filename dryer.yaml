@@ -1,7 +1,8 @@
 # Creality SpacePi filament dryer - ESPHome controller on CYD 2.8" (ESP32-2432S028R)
 # replaces the stock firmware: heater via EL3063 on GPIO17, fan PWM on GPIO16,
 # BME280 on I2C 0x76, stock NTC on GPIO35, XPT2046 touch.
-# limits: target 35-55 C, manual duty <= 25 %, hard cut 58 C, NTC required.
+# limits: with NTC target 35-55 C, duty <= 25 %, cut 58 C;
+# without NTC (BME280 only) target <= 48 C, duty <= 15 %, cut 52 C.
 
 substitutions:
   device_name: spacepi
@@ -101,6 +102,7 @@ display:
       if (isnan(target)) target = 50;
       float hum = id(hum_sensor).state;
       float ntc = id(ntc_temp).state;
+      bool ntc_ok = !isnan(ntc) && ntc > -20 && ntc < 120;
       float duty = id(g_duty);
 
       Color bg(0, 0, 0);
@@ -113,7 +115,7 @@ display:
 
       it.fill(bg);
       it.printf(8, 4, id(font_tiny), fg, "AIR DRYER");
-      it.printf(60, 4, id(font_tiny), dim, "spacepi");
+      it.printf(60, 4, id(font_tiny), ntc_ok ? dim : Color(245, 166, 35), ntc_ok ? "spacepi" : "BME ONLY");
       it.printf(268, 4, id(font_tiny), dim, "%s", clock);
       it.filled_circle(252, 9, 3, wifi::global_wifi_component->is_connected() ? green : red);
 
@@ -145,7 +147,10 @@ display:
       it.filled_rectangle(8, 134, 304, 52, card);
       it.rectangle(8, 134, 304, 52, line);
       it.printf(18, 140, id(font_tiny), dim, "NTC");
-      it.printf(18, 154, id(font_mid), fg, isnan(ntc) ? "--" : "%.1f", isnan(ntc) ? 0.0 : ntc);
+      if (ntc_ok)
+        it.printf(18, 154, id(font_mid), fg, "%.1f", ntc);
+      else
+        it.printf(18, 154, id(font_mid), dim, "n/a");
       it.printf(100, 140, id(font_tiny), dim, "DUTY");
       it.printf(100, 154, id(font_mid), fg, "%.0f%%", duty);
       it.printf(182, 140, id(font_tiny), dim, "FAN");
@@ -437,10 +442,10 @@ script:
     mode: restart
     then:
       - lambda: |-
-          float ntc = id(ntc_temp).state;
-          if (isnan(ntc) || ntc < -20 || ntc > 120) {
+          float bme = id(bme_temp).state;
+          if (isnan(bme) || bme < -10 || bme > 90) {
             id(g_fault) = true;
-            id(g_reason) = "NTC OPEN";
+            id(g_reason) = "BME LOST";
             id(fault_sensor).publish_state(id(g_reason));
             id(heater).turn_off();
             return;
@@ -488,12 +493,18 @@ interval:
   - interval: 1s
     then:
       - lambda: |-
-          const float TARGET_MIN = 35.0f, TARGET_MAX = 55.0f, SAFE = 58.0f;
-          const float DUTY_CAP = 25.0f, RATE = 3.0f;
+          const float TARGET_MIN = 35.0f;
+          const float TARGET_MAX_NTC = 55.0f, TARGET_MAX_BME = 48.0f;
+          const float SAFE_NTC = 58.0f, SAFE_BME = 52.0f;
+          const float DUTY_NTC = 25.0f, DUTY_BME = 15.0f;
+          const float RATE = 3.0f;
           float bme = id(bme_temp).state;
           float ntc = id(ntc_temp).state;
           bool bme_ok = !isnan(bme) && bme > -10 && bme < 90;
           bool ntc_ok = !isnan(ntc) && ntc > -20 && ntc < 120;
+          float tmax = ntc_ok ? TARGET_MAX_NTC : TARGET_MAX_BME;
+          float safe = ntc_ok ? SAFE_NTC : SAFE_BME;
+          float cap = ntc_ok ? DUTY_NTC : DUTY_BME;
           float t = NAN;
           if (ntc_ok) t = ntc;
           if (bme_ok) t = isnan(t) ? bme : fmaxf(t, bme);
@@ -501,7 +512,9 @@ interval:
 
           float target = id(num_target).state;
           if (isnan(target)) target = 50;
-          target = fminf(TARGET_MAX, fmaxf(TARGET_MIN, target));
+          if (!ntc_ok && target > TARGET_MAX_BME)
+            id(num_target).make_call().set_value(TARGET_MAX_BME).perform();
+          target = fminf(tmax, fmaxf(TARGET_MIN, target));
           float hours = id(num_hours).state;
           if (isnan(hours)) hours = 6;
           float rhmax = id(num_rh).state;
@@ -510,8 +523,9 @@ interval:
           if (isnan(fanspd)) fanspd = 50;
           float manual = id(num_manual).state;
           if (isnan(manual)) manual = 0;
-          manual = fminf(DUTY_CAP, fmaxf(0.0f, manual));
+          manual = fminf(cap, fmaxf(0.0f, manual));
           unsigned long now = millis();
+          if (now < 15000UL) return;  // let BME280/NTC publish before any fault logic
 
           if (id(g_fault)) {
             id(g_duty) = 0;
@@ -520,9 +534,8 @@ interval:
             id(fan).set_level(id(g_fan) / 100.0f);
             return;
           }
-          if (!ntc_ok) { id(fault_script).execute("NTC OPEN"); return; }
-          if (isnan(t)) { id(fault_script).execute("SENSOR LOST"); return; }
-          if (t >= SAFE) { id(fault_script).execute("OVERHEAT"); return; }
+          if (!bme_ok && !ntc_ok) { id(fault_script).execute("SENSOR LOST"); return; }
+          if (t >= safe) { id(fault_script).execute("OVERHEAT"); return; }
 
           if (!id(g_drying) && !id(g_manual)) {
             id(g_duty) = 0;
@@ -566,7 +579,7 @@ interval:
             if (id(g_cool)) id(g_duty) = 0;
             else {
               float err = target - t;
-              if (err >= 3) id(g_duty) = DUTY_CAP;
+              if (err >= 3) id(g_duty) = cap;
               else if (err >= 1) id(g_duty) = 15;
               else id(g_duty) = 8;
             }
@@ -578,7 +591,7 @@ interval:
               float d = t - id(g_prev);
               if (d > RATE) { if (++id(g_rise) >= 2) { id(fault_script).execute("RATE"); return; } }
               else id(g_rise) = 0;
-              if (fabsf(d) < 0.1f) { if (++id(g_stuck) >= 10) { id(fault_script).execute("SENSOR STUCK"); return; } }
+              if (ntc_ok && fabsf(d) < 0.1f) { if (++id(g_stuck) >= 10) { id(fault_script).execute("SENSOR STUCK"); return; } }
               else id(g_stuck) = 0;
             } else {
               id(g_rise) = 0;

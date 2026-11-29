@@ -137,6 +137,7 @@ h1 em {
   align-items: center;
   justify-content: space-between;
 }
+.label .warn { color: var(--amber); }
 
 .hero { grid-template-columns: 1.7fr 1fr; margin-bottom: 10px; }
 

@@ -136,7 +136,9 @@ function paint() {
   el.fanmeta.textContent = "fan " + (S.fan === null ? "--" : Math.round(S.fan)) + "%";
   el.left.textContent = S.status === "DRYING" && S.left !== null ? Math.round(S.left) + " min left" : S.status;
   el.leftcard.textContent = S.left === null ? "--" : Math.round(S.left);
-  el.ntcchip.textContent = S.ntc === null ? "ntc --" : "ntc " + S.ntc.toFixed(1) + "C";
+  const ntcBad = S.ntc === null || S.ntc > 120 || S.ntc < -20;
+  el.ntcchip.textContent = ntcBad ? "bme only" : "ntc " + S.ntc.toFixed(1) + "C";
+  el.ntcchip.className = ntcBad ? "warn" : "";
   el.modechip.textContent = S.mode;
   el.modestate.textContent = S.mode;
   for (const b of el.modes.children) b.classList.toggle("on", b.dataset.mode === S.mode);

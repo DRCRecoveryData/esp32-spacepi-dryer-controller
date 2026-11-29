@@ -6,17 +6,19 @@ This started as an Arduino sketch. It was rewritten in ESPHome after the heater 
 
 ## Safety model
 
-| Limit | Value |
-| :--- | :--- |
-| Target range (UI clamp) | 35 – 55 °C |
-| Duty cap | 25 % (slow PWM, 1 s window) |
-| Hard thermal cut | 58 °C → FAULT, heater off |
-| Rate limit | > 3 °C rise per minute, twice in a row → FAULT |
-| Stuck sensor | no change (±0.1 °C) for 10 min while heating → FAULT |
-| NTC missing / invalid | heater refused, FAULT |
-| Manual mode | 10 min auto-off, still bounded by the 58 °C cut |
-| Fan interlock | fan forced 100 % while heating |
-| Cooldown purge | fan 100 % after stop until chamber ≤ 35 °C |
+| Limit | NTC wired | BME280 only |
+| :--- | :--- | :--- |
+| Target range (UI clamp) | 35 – 55 °C | 35 – 48 °C |
+| Duty cap | 25 % | 15 % (slow PWM, 1 s window) |
+| Hard thermal cut | 58 °C | 52 °C |
+| Rate limit | > 3 °C rise per minute, twice in a row → FAULT | same |
+| Stuck sensor | no change (±0.1 °C) for 10 min while heating → FAULT | NTC only |
+| Sensor missing | BME280 keeps running with the stricter column | BME missing → FAULT, heater off |
+| Manual mode | 10 min auto-off, still bounded by the cut | same |
+| Fan interlock | fan forced 100 % while heating | same |
+| Cooldown purge | fan 100 % after stop until chamber ≤ 35 °C | same |
+
+The controller reads the stock NTC on GPIO35 when it is wired. If the NTC is absent, floating or out of range, it falls back to the BME280 with the reduced limits above — slower drying, but it still runs without the extra thermistor.
 
 Any fault latches: heater off, fan on, red bar on the TFT and the web UI. Clear it by pressing Stop, then Start.
 
@@ -24,7 +26,7 @@ Any fault latches: heater off, fan on, red bar on the TFT and the web UI. Clear 
 
 - ESP32-2432S028R (CYD 2.8", ILI9341 240×320 + XPT2046)
 - BME280 on the I2C header
-- Stock NTC thermistor (usually 100 kΩ, β3950) — **must be wired**, the firmware requires it
+- Stock NTC thermistor (usually 100 kΩ, β3950) — optional; without it the firmware runs BME280-only throttled
 - EL3063 optocoupler driving the stock triac, heater on GPIO17
 - Fan MOSFET on GPIO16 (5 kHz PWM)
 
@@ -81,5 +83,5 @@ secrets.example.yaml
 
 - `esphome compile dryer.yaml` from this directory; the web UI files are compiled into the firmware, so changing `ui/` requires a rebuild.
 - The 10 kΩ/100 kΩ NTC assumption is the common SpacePi part but not verified against every revision — read `Chamber NTC` in the web UI at room temperature before the first real dry run.
-- NTC pin floating or unwired reads > 120 °C and latches `NTC OPEN` at boot; the heater stays off. Wire the divider, then press Stop and Start to clear the latch.
+- NTC pin floating or unwired reads > 120 °C; the controller then switches to BME280-only limits (`BME ONLY` on the TFT, `bme only` in the web UI). Wire the divider and the tighter limits lift automatically on the next reading.
 - BME280 and NTC disagreeing is normal (different spots). The controller uses the **higher** of the two as chamber temperature.
