@@ -1,0 +1,13 @@
+/.esphome/
+/secrets.yaml
+/compile.log
+/logs.txt
+/logs.err.txt
+/.pio/
+*.bin
+*.elf
+*.map
+__pycache__/
+*.pyc
+/ota.log
+/cfg.log

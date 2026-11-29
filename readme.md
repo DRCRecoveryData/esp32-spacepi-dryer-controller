@@ -1,86 +1,85 @@
-# ESP32 Creality SpacePi Filament Dryer Controller
+# Creality SpacePi Filament Dryer — ESPHome Controller
 
-<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; align-items: start; max-width: 100%;">
-  <img 
-    src="https://github.com/user-attachments/assets/7e46bac3-b9eb-47a8-bc90-ba92987d3903"
-    alt="Thiết kế chưa có tên" 
-    style="width: 100%; height: auto; border-radius: 8px; object-fit: contain;" 
-  />
-  <img 
-    src="https://github.com/user-attachments/assets/ecca260b-d1b5-464c-8f04-cf6007d68fd9" 
-    alt="image" 
-    style="width: 100%; height: auto; border-radius: 8px; object-fit: contain;" 
-  />
-</div>
+ESPHome firmware that replaces the stock display board of a Creality SpacePi (and similar PTC filament dryers) with an ESP32 Cheap Yellow Display (CYD, ESP32-2432S028R). Heater drive, fan PWM, touch UI and a Vercel-style web dashboard.
 
-A complete custom firmware implementation for upgrading and controlling a 3D printer filament dryer (such as the Creality SpacePi) using an ESP32 Cheap Yellow Display (CYD 2.8" TFT + Touchscreen).
+This started as an Arduino sketch. It was rewritten in ESPHome after the heater ran away and scorched the chamber: the old code sensed only the BME280 (mounted wherever it fits, not on the heater), never read the stock NTC, allowed a 65 °C target with a 67 °C cutoff and let manual PWM bypass the thermostat entirely. The current firmware is deliberately conservative and fails closed.
 
-The firmware features a **Creality K1 OS-inspired dark dashboard**, precise PTC heater control via slow-PWM time-windowing, automatic temperature/humidity tracking via BME280, a full-featured Web UI, Captive Portal Wi-Fi setup, and over-the-air (OTA) firmware flashing.
+## Safety model
 
----
+| Limit | Value |
+| :--- | :--- |
+| Target range (UI clamp) | 35 – 55 °C |
+| Duty cap | 25 % (slow PWM, 1 s window) |
+| Hard thermal cut | 58 °C → FAULT, heater off |
+| Rate limit | > 3 °C rise per minute, twice in a row → FAULT |
+| Stuck sensor | no change (±0.1 °C) for 10 min while heating → FAULT |
+| NTC missing / invalid | heater refused, FAULT |
+| Manual mode | 10 min auto-off, still bounded by the 58 °C cut |
+| Fan interlock | fan forced 100 % while heating |
+| Cooldown purge | fan 100 % after stop until chamber ≤ 35 °C |
 
-## Key Features
+Any fault latches: heater off, fan on, red bar on the TFT and the web UI. Clear it by pressing Stop, then Start.
 
-- **Creality K1 UI Style**: Custom dark-themed layout built with `TFT_eSPI` featuring real-time dual-series charts (Temperature & Humidity), status pills, and intuitive touch controls.
-- **Safe Soft-Start PTC Control**: Slow-PWM time-windowed duty cycle control capped at **40% peak power** to prevent core hotspotting and eliminate ABS burning hazards.
-- **Active-HIGH Triac Driving**: Fail-safe hardware drive logic ensuring the heater remains completely disengaged during boot, crashes, or flashing.
-- **Dual Operating Modes**:
-  - **Timer Mode**: Dry filament at target temperatures ($35^\circ\text{C} - 66^\circ\text{C}$) for preset or custom durations ($0.5\text{h} - 24\text{h}$).
-  - **Auto Humidity Mode**: Continuously monitor chamber humidity and shut off automatically once target % RH is reached.
-- **Comprehensive Safety Safeguards**:
-  - Emergency thermal cut-off at $\ge 67^\circ\text{C}$.
-  - Overheat cool-down logic with temperature hysteresis.
-  - Sensor fault detection (failsafe heater shutoff on I2C disconnect or invalid readouts).
-  - Fan interlock: Forces 100% blower speed whenever the heater is active.
-  - Post-cooling purge: Exhaust fan runs at 100% until the chamber drops below $40^\circ\text{C}$ upon stopping.
-- **Web Dashboard**: Modern mobile-friendly web interface with live telemetry, filament profile selection (ABS / PETG / PLA), fan speed adjustments, and manual duty overrides.
-- **Wi-Fi Captive Portal**: Built-in AP setup (`SpacePi_Setup` at `192.168.4.1`) for easy Wi-Fi provisioning stored via ESP32 `Preferences` (NVS).
-- **Web OTA Updates**: Flash newly compiled `.bin` binaries directly over Wi-Fi without USB cables.
+## Hardware
 
----
+- ESP32-2432S028R (CYD 2.8", ILI9341 240×320 + XPT2046)
+- BME280 on the I2C header
+- Stock NTC thermistor (usually 100 kΩ, β3950) — **must be wired**, the firmware requires it
+- EL3063 optocoupler driving the stock triac, heater on GPIO17
+- Fan MOSFET on GPIO16 (5 kHz PWM)
 
-## Hardware Pinout & Wiring (CYD 2.8" ESP32-2432S028R)
+### Wiring notes
 
-| Function | ESP32 GPIO / Pin | Connection Details |
+| Signal | GPIO | Notes |
 | :--- | :--- | :--- |
-| **Heater Control (`PIN_HEATER`)** | GPIO 17 (Pad LED Blue) | **Active-HIGH**: Connect to **Pin 1 (Anode)** of EL3063 Optocoupler |
-| **Optocoupler Cathode** | GND | Connect **Pin 2 (Cathode)** of EL3063 to **GND** (e.g., AMS1117 Pin 1 GND) |
-| **Fan PWM (`PIN_FAN`)** | GPIO 16 (Pad LED Green) | 5kHz PWM signal to Fan MOSFET Gate |
-| **I2C SDA** | GPIO 27 | CN1 Header Pin 3 (BME280 SDA) |
-| **I2C SCL** | GPIO 22 | CN1 Header Pin 2 (BME280 SCL) |
+| Heater / EL3063 | 17 | **Active-HIGH to pin 1 (anode)**. Lift pin 1 off the stock 5 V pad first — the 3.3 V ESP32 output cannot fully turn the opto off against the stock pull-up. Pin 2 (cathode) to GND through a **220 – 330 Ω series resistor**. Add a 10 kΩ pulldown from GPIO17 to GND so the gate is low while the ESP32 boots. |
+| Fan PWM | 16 | 5 kHz to the fan MOSFET gate |
+| NTC | 35 | Divider: 3V3 → 10 kΩ → GPIO35 → NTC → GND. NTC to GND with the 10 kΩ pull-up. If your board's NTC is not 100 kΩ/β3950, change `reference_resistance` / `b_constant` in `dryer.yaml`. |
+| I2C | 27 / 22 | SDA / SCL, BME280 at 0x76 |
+| TFT | 15 / 2 / 14 / 13 / 12 / 21 | CS / DC / CLK / MOSI / MISO / backlight |
+| Touch | 33 / 36 / 25 / 32 / 39 | CS / IRQ / CLK / MOSI / MISO |
 
-> **IMPORTANT HARDWARE MODIFICATION**: 
-> - **Isolate Pin 1 of EL3063**: Lift Pin 1 (Anode) of the EL3063 off the stock PCB pad (or cut the 5V trace feeding it). Solder GPIO 17 directly to Pin 1.
-> - **Ground Pin 2 of EL3063**: Solder Pin 2 (Cathode) directly to common system ground (GND).
-> - *Do not use Active-LOW on stock 5V pull-ups as the 3.3V logic level from ESP32 cannot fully switch off the optocoupler diode.*
+The 58 °C cut and 25 % duty cap are what keep a marginal triac/opto setup from cooking itself. Do not raise them to chase faster drying — that is exactly how the burn smell happened.
 
----
+## Install
 
-## Required Libraries
+1. Copy `secrets.example.yaml` to `secrets.yaml` and fill Wi-Fi + generated keys:
+   ```
+   openssl rand -base64 32   # api_encryption_key
+   openssl rand -hex 12      # ota_password
+   openssl rand -hex 8       # wifi_ap_password
+   ```
+2. Set `static_ip` / `gateway_ip` in the `substitutions:` block (`192.168.1.7` by default).
+3. First flash must be over USB — ESPHome cannot push to the stock firmware:
+   ```
+   esphome run dryer.yaml
+   ```
+4. After that, updates are OTA:
+   ```
+   esphome run dryer.yaml --device 192.168.1.7
+   ```
 
-Install the following libraries via the Arduino IDE Library Manager or PlatformIO:
+## Use
 
-- `TFT_eSPI` (configured for ST7789 / ILI9341 on CYD)
-- `XPT2046_Touchscreen`
-- `Adafruit BME280 Library`
-- `Adafruit Unified Sensor`
+- **TFT**: chamber temp, target, RH, NTC, duty, fan; START / STOP / FAN buttons along the bottom; red FAULT bar with the reason.
+- **Web**: `http://192.168.1.7/` — same controls, mode segment (Timer / Humidity / Manual), steppers, fan slider, manual-duty slider capped at 25 %, live values over `/events`. Hard-reload (Ctrl+F5) after a firmware update that changes the CSS/JS.
+- **Timer mode**: dry for the set hours.
+- **Humidity mode**: stop when chamber RH ≤ target.
+- **Manual mode**: fixed duty, 10 min auto-off.
 
----
+## Files
 
-## Getting Started
+```
+dryer.yaml            ESPHome config (control loop, limits, TFT)
+ui/dryer.css          Vercel-style dark theme
+ui/dryer.js           dashboard logic, SSE + REST against web_server v2
+fonts/Roboto-Regular.ttf
+secrets.example.yaml
+```
 
-1. **Configure Display Settings**: Ensure your `TFT_eSPI` `User_Setup.h` matches the pin configuration and display driver of your CYD board.
-2. **Compile & Flash**: Open the `.ino` file in Arduino IDE or PlatformIO, select **ESP32 Dev Module**, and upload.
-3. **Wi-Fi Provisioning**:
-   - On first boot, the screen enters **WIFI SETUP MODE**.
-   - Connect to the Wi-Fi AP: `SpacePi_Setup`.
-   - Open `http://192.168.4.1` in your browser, select your local Wi-Fi SSID, enter your password, and save.
-4. **Access Web Interface**:
-   - Connect to the same local network and open `http://spacepi.local` or the assigned IP address.
-   - For OTA updates, visit `http://spacepi.local/update`.
+## Notes
 
----
-
-## License
-
-This project is licensed under the MIT License - feel free to use and modify for personal or commercial projects.
+- `esphome compile dryer.yaml` from this directory; the web UI files are compiled into the firmware, so changing `ui/` requires a rebuild.
+- The 10 kΩ/100 kΩ NTC assumption is the common SpacePi part but not verified against every revision — read `Chamber NTC` in the web UI at room temperature before the first real dry run.
+- NTC pin floating or unwired reads > 120 °C and latches `NTC OPEN` at boot; the heater stays off. Wire the divider, then press Stop and Start to clear the latch.
+- BME280 and NTC disagreeing is normal (different spots). The controller uses the **higher** of the two as chamber temperature.

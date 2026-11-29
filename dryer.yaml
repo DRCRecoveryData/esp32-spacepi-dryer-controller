@@ -1,0 +1,597 @@
+# Creality SpacePi filament dryer - ESPHome controller on CYD 2.8" (ESP32-2432S028R)
+# replaces the stock firmware: heater via EL3063 on GPIO17, fan PWM on GPIO16,
+# BME280 on I2C 0x76, stock NTC on GPIO35, XPT2046 touch.
+# limits: target 35-55 C, manual duty <= 25 %, hard cut 58 C, NTC required.
+
+substitutions:
+  device_name: spacepi
+  friendly_name: Air Dryer
+  static_ip: 192.168.1.7
+  gateway_ip: 192.168.1.1
+
+esphome:
+  name: ${device_name}
+  friendly_name: ${friendly_name}
+  comment: Creality SpacePi dryer controller (CYD 2.8)
+  on_boot:
+    priority: -100
+    then:
+      - output.turn_on: bl
+      - lambda: |-
+          id(heater).turn_off();
+          id(fan).set_level(0);
+          id(status_sensor).publish_state("IDLE");
+
+esp32:
+  board: esp32dev
+  framework:
+    type: esp-idf
+
+logger:
+  level: INFO
+
+api:
+  encryption:
+    key: !secret api_encryption_key
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  manual_ip:
+    static_ip: ${static_ip}
+    gateway: ${gateway_ip}
+    subnet: 255.255.255.0
+    dns1: ${gateway_ip}
+  ap:
+    ssid: "SpacePi fallback"
+    password: !secret wifi_ap_password
+
+captive_portal:
+
+web_server:
+  port: 80
+  version: 2
+  css_url: ""
+  js_url: ""
+  css_include: ui/dryer.css
+  js_include: ui/dryer.js
+
+time:
+  - platform: sntp
+    id: sntp_time
+    timezone: Asia/Ho_Chi_Minh
+
+i2c:
+  sda: GPIO27
+  scl: GPIO22
+  scan: true
+
+spi:
+  - id: tft_spi
+    clk_pin: GPIO14
+    mosi_pin: GPIO13
+    miso_pin: GPIO12
+  - id: touch_spi
+    clk_pin: GPIO25
+    mosi_pin: GPIO32
+    miso_pin: GPIO39
+
+display:
+  - platform: ili9xxx
+    id: tft
+    model: ST7789V
+    spi_id: tft_spi
+    cs_pin: GPIO15
+    dc_pin: GPIO2
+    rotation: 90
+    invert_colors: false
+    update_interval: 1s
+    lambda: |-
+      auto now = id(sntp_time).now();
+      char clock[6] = "--:--";
+      if (now.is_valid())
+        snprintf(clock, sizeof(clock), "%02d:%02d", (int) now.hour, (int) now.minute);
+
+      float t = id(g_temp);
+      float target = id(num_target).state;
+      if (isnan(target)) target = 50;
+      float hum = id(hum_sensor).state;
+      float ntc = id(ntc_temp).state;
+      float duty = id(g_duty);
+
+      Color bg(0, 0, 0);
+      Color card(10, 10, 10);
+      Color line(31, 31, 31);
+      Color fg(237, 237, 237);
+      Color dim(136, 136, 136);
+      Color green(80, 227, 194);
+      Color red(255, 59, 92);
+
+      it.fill(bg);
+      it.printf(8, 4, id(font_tiny), fg, "AIR DRYER");
+      it.printf(60, 4, id(font_tiny), dim, "spacepi");
+      it.printf(268, 4, id(font_tiny), dim, "%s", clock);
+      it.filled_circle(252, 9, 3, wifi::global_wifi_component->is_connected() ? green : red);
+
+      it.filled_rectangle(8, 20, 304, 108, card);
+      it.rectangle(8, 20, 304, 108, line);
+      it.printf(20, 28, id(font_tiny), dim, "CHAMBER");
+      if (isnan(t))
+        it.printf(20, 48, id(font_big), red, "--.-");
+      else
+        it.printf(20, 48, id(font_big), fg, "%.1f", t);
+      it.printf(138, 66, id(font_mid), dim, "C");
+      it.printf(186, 32, id(font_tiny), dim, "RH");
+      if (isnan(hum))
+        it.printf(186, 44, id(font_mid), fg, "--");
+      else
+        it.printf(186, 44, id(font_mid), fg, "%.0f%%", hum);
+      it.printf(186, 72, id(font_tiny), dim, "TARGET");
+      it.printf(186, 84, id(font_mid), fg, "%.0fC", target);
+
+      it.rectangle(20, 108, 280, 4, line);
+      if (duty > 0)
+        it.filled_rectangle(20, 108, (int)(280 * duty / 100.0f), 4, green);
+      it.printf(20, 96, id(font_tiny), dim, "HEAT %.0f%%", duty);
+      if (id(g_drying))
+        it.printf(140, 96, id(font_tiny), green, "%.0fH", id(num_hours).state);
+      if (id(g_manual))
+        it.printf(230, 96, id(font_tiny), red, "MANUAL");
+
+      it.filled_rectangle(8, 134, 304, 52, card);
+      it.rectangle(8, 134, 304, 52, line);
+      it.printf(18, 140, id(font_tiny), dim, "NTC");
+      it.printf(18, 154, id(font_mid), fg, isnan(ntc) ? "--" : "%.1f", isnan(ntc) ? 0.0 : ntc);
+      it.printf(100, 140, id(font_tiny), dim, "DUTY");
+      it.printf(100, 154, id(font_mid), fg, "%.0f%%", duty);
+      it.printf(182, 140, id(font_tiny), dim, "FAN");
+      it.printf(182, 154, id(font_mid), fg, "%.0f%%", id(g_fan));
+
+      it.filled_rectangle(8, 196, 96, 36, id(g_drying) || id(g_manual) ? card : fg);
+      it.rectangle(8, 196, 96, 36, id(g_drying) || id(g_manual) ? line : fg);
+      it.printf(56, 206, id(font_mid), id(g_drying) || id(g_manual) ? dim : bg, TextAlign::TOP_CENTER, "START");
+      it.filled_rectangle(112, 196, 96, 36, id(g_drying) || id(g_manual) ? fg : card);
+      it.rectangle(112, 196, 96, 36, id(g_drying) || id(g_manual) ? fg : line);
+      it.printf(160, 206, id(font_mid), id(g_drying) || id(g_manual) ? bg : dim, TextAlign::TOP_CENTER, "STOP");
+      it.filled_rectangle(216, 196, 96, 36, card);
+      it.rectangle(216, 196, 96, 36, line);
+      it.printf(264, 206, id(font_mid), dim, TextAlign::TOP_CENTER, "FAN");
+
+      if (id(g_fault)) {
+        it.filled_rectangle(0, 116, 320, 14, red);
+        it.printf(8, 117, id(font_tiny), Color(0, 0, 0), "FAULT: %s", id(g_reason).c_str());
+      }
+
+font:
+  - file: fonts/Roboto-Regular.ttf
+    id: font_big
+    size: 44
+    glyphs: "0123456789.-"
+  - file: fonts/Roboto-Regular.ttf
+    id: font_mid
+    size: 18
+    glyphs: " ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.:%-/"
+  - file: fonts/Roboto-Regular.ttf
+    id: font_tiny
+    size: 11
+    glyphs: " ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.:%-/"
+
+touchscreen:
+  - platform: xpt2046
+    id: touch
+    spi_id: touch_spi
+    cs_pin: GPIO33
+    interrupt_pin: GPIO36
+    update_interval: 50ms
+    calibration:
+      x_min: 200
+      x_max: 3700
+      y_min: 240
+      y_max: 3800
+    on_touch:
+      - lambda: |-
+          int x = touch.x, y = touch.y;
+          if (y >= 190 && y <= 240) {
+            if (x >= 0 && x <= 108) id(start_script).execute();
+            else if (x >= 108 && x <= 216) id(stop_script).execute();
+            else if (x > 216) {
+              float v = id(num_fan).state;
+              id(num_fan).make_call().set_value(isnan(v) || v >= 75 ? 30 : 100).perform();
+            }
+          }
+
+output:
+  - platform: gpio
+    id: heater
+    pin: GPIO17
+  - platform: ledc
+    id: fan
+    pin: GPIO16
+    frequency: 5000Hz
+  - platform: gpio
+    id: bl
+    pin: GPIO21
+
+sensor:
+  - platform: bme280_i2c
+    address: 0x76
+    update_interval: 5s
+    temperature:
+      id: bme_temp
+      name: Temperature
+    humidity:
+      id: hum_sensor
+      name: Humidity
+  - platform: adc
+    pin: GPIO35
+    id: adc_ntc
+    attenuation: 12db
+    samples: 8
+    update_interval: 5s
+  - platform: resistance
+    id: ntc_r
+    sensor: adc_ntc
+    configuration: DOWNSTREAM
+    resistor: 10kOhm
+    reference_voltage: 3.3V
+    name: NTC Resistance
+    internal: true
+  - platform: ntc
+    id: ntc_temp
+    sensor: ntc_r
+    name: Chamber NTC
+    calibration:
+      b_constant: 3950
+      reference_temperature: 25C
+      reference_resistance: 100kOhm
+  - platform: template
+    id: duty_sensor
+    name: Heater Duty
+    unit_of_measurement: "%"
+    accuracy_decimals: 0
+    update_interval: 2s
+    lambda: return id(g_duty);
+  - platform: template
+    id: fan_sensor
+    name: Fan Output
+    unit_of_measurement: "%"
+    accuracy_decimals: 0
+    update_interval: 2s
+    lambda: return id(g_fan);
+  - platform: template
+    id: chamber_sensor
+    name: Chamber Temp
+    unit_of_measurement: "C"
+    accuracy_decimals: 1
+    update_interval: 2s
+    lambda: return id(g_temp);
+  - platform: template
+    id: left_sensor
+    name: Time Left
+    unit_of_measurement: min
+    accuracy_decimals: 0
+    update_interval: 5s
+    lambda: |-
+      if (!id(g_drying)) return 0.0f;
+      float h = id(num_hours).state;
+      if (isnan(h)) h = 6;
+      float done = (millis() - id(g_start)) / 60000.0f;
+      return h * 60.0f > done ? h * 60.0f - done : 0.0f;
+  - platform: wifi_signal
+    name: WiFi Signal
+    update_interval: 60s
+    entity_category: diagnostic
+  - platform: uptime
+    name: Uptime
+    update_interval: 60s
+    entity_category: diagnostic
+
+text_sensor:
+  - platform: template
+    id: fault_sensor
+    name: Fault
+    icon: mdi:alert
+  - platform: template
+    id: status_sensor
+    name: Status
+    icon: mdi:state-machine
+
+number:
+  - platform: template
+    id: num_target
+    name: Target Temp
+    icon: mdi:thermometer
+    optimistic: true
+    restore_value: true
+    initial_value: 50
+    min_value: 35
+    max_value: 55
+    step: 1
+    unit_of_measurement: "C"
+  - platform: template
+    id: num_hours
+    name: Target Hours
+    icon: mdi:timer
+    optimistic: true
+    restore_value: true
+    initial_value: 6
+    min_value: 0.5
+    max_value: 24
+    step: 0.5
+    unit_of_measurement: h
+  - platform: template
+    id: num_rh
+    name: Target Humidity
+    icon: mdi:water-percent
+    optimistic: true
+    restore_value: true
+    initial_value: 20
+    min_value: 5
+    max_value: 80
+    step: 1
+    unit_of_measurement: "%"
+  - platform: template
+    id: num_fan
+    name: Fan Speed
+    icon: mdi:fan
+    optimistic: true
+    restore_value: true
+    initial_value: 50
+    min_value: 0
+    max_value: 100
+    step: 5
+    unit_of_measurement: "%"
+  - platform: template
+    id: num_manual
+    name: Manual Duty
+    icon: mdi:fire
+    optimistic: true
+    restore_value: true
+    initial_value: 0
+    min_value: 0
+    max_value: 25
+    step: 1
+    unit_of_measurement: "%"
+    entity_category: config
+
+select:
+  - platform: template
+    id: mode
+    name: Mode
+    icon: mdi:air-filter
+    optimistic: true
+    restore_value: true
+    initial_option: Timer
+    options:
+      - Timer
+      - Humidity
+      - Manual
+
+button:
+  - platform: template
+    id: btn_start
+    name: Start
+    icon: mdi:play
+    on_press:
+      - script.execute: start_script
+  - platform: template
+    id: btn_stop
+    name: Stop
+    icon: mdi:stop
+    on_press:
+      - script.execute: stop_script
+
+globals:
+  - id: g_temp
+    type: float
+    initial_value: "NAN"
+  - id: g_duty
+    type: float
+    initial_value: "0"
+  - id: g_fan
+    type: float
+    initial_value: "0"
+  - id: g_drying
+    type: bool
+    initial_value: "false"
+  - id: g_manual
+    type: bool
+    initial_value: "false"
+  - id: g_cool
+    type: bool
+    initial_value: "false"
+  - id: g_fault
+    type: bool
+    initial_value: "false"
+  - id: g_reason
+    type: std::string
+    initial_value: '""'
+  - id: g_start
+    type: uint32_t
+    initial_value: "0"
+  - id: g_manual_start
+    type: uint32_t
+    initial_value: "0"
+  - id: g_win
+    type: uint32_t
+    initial_value: "0"
+  - id: g_last_check
+    type: uint32_t
+    initial_value: "0"
+  - id: g_prev
+    type: float
+    initial_value: "NAN"
+  - id: g_rise
+    type: int
+    initial_value: "0"
+  - id: g_stuck
+    type: int
+    initial_value: "0"
+
+script:
+  - id: start_script
+    mode: restart
+    then:
+      - lambda: |-
+          float ntc = id(ntc_temp).state;
+          if (isnan(ntc) || ntc < -20 || ntc > 120) {
+            id(g_fault) = true;
+            id(g_reason) = "NTC OPEN";
+            id(fault_sensor).publish_state(id(g_reason));
+            id(heater).turn_off();
+            return;
+          }
+          id(g_fault) = false;
+          id(g_reason) = "";
+          id(fault_sensor).publish_state("");
+          std::string m = id(mode).current_option();
+          id(g_manual) = (m == "Manual");
+          id(g_drying) = (m != "Manual");
+          id(g_cool) = false;
+          id(g_start) = millis();
+          id(g_manual_start) = millis();
+          id(g_prev) = NAN;
+          id(g_rise) = 0;
+          id(g_stuck) = 0;
+          id(status_sensor).publish_state(id(g_manual) ? "MANUAL" : "DRYING");
+  - id: stop_script
+    mode: restart
+    then:
+      - lambda: |-
+          id(g_drying) = false;
+          id(g_manual) = false;
+          id(g_duty) = 0;
+          id(heater).turn_off();
+          if (!id(g_fault) && id(g_temp) > 35) id(g_cool) = true;
+          if (!id(g_fault)) id(status_sensor).publish_state(id(g_cool) ? "COOLING" : "IDLE");
+  - id: fault_script
+    mode: restart
+    parameters:
+      msg: string
+    then:
+      - lambda: |-
+          id(g_fault) = true;
+          id(g_reason) = msg;
+          id(g_duty) = 0;
+          id(g_drying) = false;
+          id(g_manual) = false;
+          id(heater).turn_off();
+          if (id(g_temp) > 35) id(g_cool) = true;
+          id(fault_sensor).publish_state(msg);
+          id(status_sensor).publish_state("FAULT");
+
+interval:
+  - interval: 1s
+    then:
+      - lambda: |-
+          const float TARGET_MIN = 35.0f, TARGET_MAX = 55.0f, SAFE = 58.0f;
+          const float DUTY_CAP = 25.0f, RATE = 3.0f;
+          float bme = id(bme_temp).state;
+          float ntc = id(ntc_temp).state;
+          bool bme_ok = !isnan(bme) && bme > -10 && bme < 90;
+          bool ntc_ok = !isnan(ntc) && ntc > -20 && ntc < 120;
+          float t = NAN;
+          if (ntc_ok) t = ntc;
+          if (bme_ok) t = isnan(t) ? bme : fmaxf(t, bme);
+          id(g_temp) = t;
+
+          float target = id(num_target).state;
+          if (isnan(target)) target = 50;
+          target = fminf(TARGET_MAX, fmaxf(TARGET_MIN, target));
+          float hours = id(num_hours).state;
+          if (isnan(hours)) hours = 6;
+          float rhmax = id(num_rh).state;
+          if (isnan(rhmax)) rhmax = 20;
+          float fanspd = id(num_fan).state;
+          if (isnan(fanspd)) fanspd = 50;
+          float manual = id(num_manual).state;
+          if (isnan(manual)) manual = 0;
+          manual = fminf(DUTY_CAP, fmaxf(0.0f, manual));
+          unsigned long now = millis();
+
+          if (id(g_fault)) {
+            id(g_duty) = 0;
+            id(heater).turn_off();
+            id(g_fan) = t > 35 ? 100 : 0;
+            id(fan).set_level(id(g_fan) / 100.0f);
+            return;
+          }
+          if (!ntc_ok) { id(fault_script).execute("NTC OPEN"); return; }
+          if (isnan(t)) { id(fault_script).execute("SENSOR LOST"); return; }
+          if (t >= SAFE) { id(fault_script).execute("OVERHEAT"); return; }
+
+          if (!id(g_drying) && !id(g_manual)) {
+            id(g_duty) = 0;
+            if (id(g_cool) && t <= 35) id(g_cool) = false;
+            if (id(g_cool)) { id(status_sensor).publish_state("COOLING"); }
+            id(g_fan) = id(g_cool) ? 100 : 0;
+            id(fan).set_level(id(g_fan) / 100.0f);
+            id(heater).turn_off();
+            return;
+          }
+
+          if (id(g_manual)) {
+            if (now - id(g_manual_start) > 600000UL) { id(fault_script).execute("PWM TIMEOUT"); return; }
+            id(g_duty) = manual;
+          } else {
+            if (id(mode).current_option() == "Humidity") {
+              float h = id(hum_sensor).state;
+              if (!isnan(h) && h <= rhmax) {
+                id(g_drying) = false;
+                id(g_duty) = 0;
+                id(g_cool) = t > 35;
+                id(status_sensor).publish_state("DONE");
+                id(heater).turn_off();
+                id(g_fan) = 100;
+                id(fan).set_level(1.0f);
+                return;
+              }
+            }
+            if (now - id(g_start) >= (unsigned long)(hours * 3600000.0f)) {
+              id(g_drying) = false;
+              id(g_duty) = 0;
+              id(g_cool) = t > 35;
+              id(status_sensor).publish_state("TIMER END");
+              id(heater).turn_off();
+              id(g_fan) = 100;
+              id(fan).set_level(1.0f);
+              return;
+            }
+            if (t >= target) id(g_cool) = true;
+            else if (t <= target - 2.0f) id(g_cool) = false;
+            if (id(g_cool)) id(g_duty) = 0;
+            else {
+              float err = target - t;
+              if (err >= 3) id(g_duty) = DUTY_CAP;
+              else if (err >= 1) id(g_duty) = 15;
+              else id(g_duty) = 8;
+            }
+          }
+
+          if (now - id(g_last_check) >= 60000UL) {
+            id(g_last_check) = now;
+            if (!isnan(id(g_prev)) && id(g_duty) > 0) {
+              float d = t - id(g_prev);
+              if (d > RATE) { if (++id(g_rise) >= 2) { id(fault_script).execute("RATE"); return; } }
+              else id(g_rise) = 0;
+              if (fabsf(d) < 0.1f) { if (++id(g_stuck) >= 10) { id(fault_script).execute("SENSOR STUCK"); return; } }
+              else id(g_stuck) = 0;
+            } else {
+              id(g_rise) = 0;
+              id(g_stuck) = 0;
+            }
+            id(g_prev) = t;
+          }
+
+          if (now - id(g_win) >= 1000UL) id(g_win) = now;
+          unsigned long on_ms = (unsigned long)(id(g_duty) / 100.0f * 1000.0f);
+          if (id(g_duty) > 0 && (now - id(g_win)) < on_ms) id(heater).turn_on();
+          else id(heater).turn_off();
+
+          if (id(g_duty) > 0 || id(g_drying) || id(g_manual)) id(g_fan) = 100;
+          else id(g_fan) = id(g_cool) ? 100 : fanspd;
+          id(fan).set_level(id(g_fan) / 100.0f);
