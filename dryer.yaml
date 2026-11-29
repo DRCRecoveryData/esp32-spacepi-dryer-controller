@@ -82,14 +82,18 @@ spi:
     miso_pin: GPIO39
 
 display:
-  - platform: ili9xxx
+  # mipi_spi, not ili9xxx: no PSRAM on the CYD, and ili9xxx's full 153 kB frame
+  # buffer fails to allocate (display marked FAILED, white panel). mipi_spi
+  # pages a ~20 kB buffer and carries the CYD board model with the ILI9341_2
+  # init sequence the stock TFT_eSPI user setup used.
+  - platform: mipi_spi
     id: tft
-    model: ILI9341
     spi_id: tft_spi
-    cs_pin: GPIO15
-    dc_pin: GPIO2
+    model: ESP32-2432S028
+    # panel is 240x320 native (ILI9341 CYD glass); rotation 90 gives the
+    # 320x240 landscape the lambda draws. The 9342 model is 320x240 native
+    # and wraps column addressing on this glass (stripes + white band).
     rotation: 90
-    invert_colors: false
     update_interval: 1s
     lambda: |-
       auto now = id(sntp_time).now();
@@ -115,7 +119,7 @@ display:
 
       it.fill(bg);
       it.printf(8, 4, id(font_tiny), fg, "AIR DRYER");
-      it.printf(60, 4, id(font_tiny), ntc_ok ? dim : Color(245, 166, 35), ntc_ok ? "spacepi" : "BME ONLY");
+      it.printf(78, 4, id(font_tiny), ntc_ok ? dim : Color(245, 166, 35), ntc_ok ? "spacepi" : "BME ONLY");
       it.printf(268, 4, id(font_tiny), dim, "%s", clock);
       it.filled_circle(252, 9, 3, wifi::global_wifi_component->is_connected() ? green : red);
 
@@ -190,13 +194,17 @@ touchscreen:
     id: touch
     spi_id: touch_spi
     cs_pin: GPIO33
-    interrupt_pin: GPIO36
+    # no interrupt_pin: GPIO36 is input-only with no pull-up, and attaching the
+    # XPT2046 PENIRQ edge there stormed interrupts and starved the main loop.
+    # 50 ms polling is what the driver does anyway.
     update_interval: 50ms
     calibration:
       x_min: 200
       x_max: 3700
       y_min: 240
       y_max: 3800
+    transform:
+      swap_xy: true
     on_touch:
       - lambda: |-
           int x = touch.x, y = touch.y;

@@ -85,3 +85,5 @@ secrets.example.yaml
 - The 10 kΩ/100 kΩ NTC assumption is the common SpacePi part but not verified against every revision — read `Chamber NTC` in the web UI at room temperature before the first real dry run.
 - NTC pin floating or unwired reads > 120 °C; the controller then switches to BME280-only limits (`BME ONLY` on the TFT, `bme only` in the web UI). Wire the divider and the tighter limits lift automatically on the next reading.
 - BME280 and NTC disagreeing is normal (different spots). The controller uses the **higher** of the two as chamber temperature.
+- The TFT runs on `mipi_spi` (`model: ESP32-2432S028`), not `ili9xxx`: the CYD has no PSRAM, and `ili9xxx` wants a 153 kB full frame buffer that fails to allocate on boot (`display is marked FAILED` → backlit white panel). `mipi_spi` pages a ~19 kB buffer instead.
+- Touch on this panel needs `transform: swap_xy: true` — the XPT2046 axes follow the 240×320 glass, the UI is drawn 320×240. Do **not** set `interrupt_pin`: GPIO36 is input-only with no pull-up, and the PENIRQ edge stormed the interrupt controller and starved the main loop (web/API died while WiFi stayed up). 50 ms polling works fine.
