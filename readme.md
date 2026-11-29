@@ -11,7 +11,7 @@ This started as an Arduino sketch. It was rewritten in ESPHome after the heater 
 | Target range (UI clamp) | 35 – 55 °C | 35 – 48 °C |
 | Duty cap | 25 % | 15 % (slow PWM, 1 s window) |
 | Hard thermal cut | 58 °C | 52 °C |
-| Rate limit | > 3 °C rise per minute, twice in a row → FAULT | same |
+| Rate limit | > 6 °C rise per minute, twice in a row → FAULT; ignored for the first 5 min of a run | same |
 | Stuck sensor | no change (±0.1 °C) for 10 min while heating → FAULT | NTC only |
 | Sensor missing | BME280 keeps running with the stricter column | BME missing → FAULT, heater off |
 | Manual mode | 10 min auto-off, still bounded by the cut | same |
@@ -82,6 +82,7 @@ secrets.example.yaml
 ## Notes
 
 - `esphome compile dryer.yaml` from this directory; the web UI files are compiled into the firmware, so changing `ui/` requires a rebuild.
+- The heater cuts **3 °C below the set target**. The BME280 sits in the fan stream off the element, so while the triac fires it reads the exhaust slug and keeps climbing ~2.7 °C after the cut as the chamber air mixes. Measured peak ≈ cut + 2.7 °C, nearly independent of approach duty, so cutting early is what parks the peak at the target instead of above it. At a 48 °C setting the chamber cycles 43 – 47.5 °C.
 - The 10 kΩ/100 kΩ NTC assumption is the common SpacePi part but not verified against every revision — read `Chamber NTC` in the web UI at room temperature before the first real dry run.
 - NTC pin floating or unwired reads > 120 °C; the controller then switches to BME280-only limits (`BME ONLY` on the TFT, `bme only` in the web UI). Wire the divider and the tighter limits lift automatically on the next reading.
 - BME280 and NTC disagreeing is normal (different spots). The controller uses the **higher** of the two as chamber temperature.

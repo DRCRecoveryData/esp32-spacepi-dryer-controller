@@ -528,7 +528,7 @@ interval:
           const float TARGET_MAX_NTC = 55.0f, TARGET_MAX_BME = 48.0f;
           const float SAFE_NTC = 58.0f, SAFE_BME = 52.0f;
           const float DUTY_NTC = 25.0f, DUTY_BME = 15.0f;
-          const float RATE = 3.0f;
+          const float RATE = 6.0f;
           float bme = id(bme_temp).state;
           float ntc = id(ntc_temp).state;
           bool bme_ok = !isnan(bme) && bme > -10 && bme < 90;
@@ -605,14 +605,19 @@ interval:
               id(fan).set_level(1.0f);
               return;
             }
-            if (t >= target) id(g_cool) = true;
-            else if (t <= target - 2.0f) id(g_cool) = false;
+            // the BME280 sits in the fan stream off the element: while the triac
+            // fires it reads the exhaust slug, and it keeps climbing ~2.7 C
+            // after the cut as the chamber air mixes. peak tracks cut + 2.7
+            // almost independent of approach duty, so the cut sits 3 C under
+            // target and the peak lands just below it
+            if (t >= target - 3.0f) id(g_cool) = true;
+            else if (t <= target - 4.5f) id(g_cool) = false;
             if (id(g_cool)) id(g_duty) = 0;
             else {
               float err = target - t;
-              if (err >= 3) id(g_duty) = cap;
-              else if (err >= 1) id(g_duty) = 15;
-              else id(g_duty) = 8;
+              if (err >= 4.5f) id(g_duty) = cap;
+              else if (err >= 3.5f) id(g_duty) = fminf(10.0f, cap);
+              else id(g_duty) = fminf(6.0f, cap);
             }
           }
 
@@ -620,10 +625,13 @@ interval:
             id(g_last_check) = now;
             if (!isnan(id(g_prev)) && id(g_duty) > 0) {
               float d = t - id(g_prev);
-              if (d > RATE) { if (++id(g_rise) >= 2) { id(fault_script).execute("RATE"); return; } }
-              else id(g_rise) = 0;
-              if (ntc_ok && fabsf(d) < 0.1f) { if (++id(g_stuck) >= 10) { id(fault_script).execute("SENSOR STUCK"); return; } }
-              else id(g_stuck) = 0;
+              // warm-up ramps the air fast; only police rate/stuck once settled
+              if (now - id(g_manual_start) > 300000UL) {
+                if (d > RATE) { if (++id(g_rise) >= 2) { id(fault_script).execute("RATE"); return; } }
+                else id(g_rise) = 0;
+                if (ntc_ok && fabsf(d) < 0.1f) { if (++id(g_stuck) >= 10) { id(fault_script).execute("SENSOR STUCK"); return; } }
+                else id(g_stuck) = 0;
+              }
             } else {
               id(g_rise) = 0;
               id(g_stuck) = 0;
