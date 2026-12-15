@@ -52,6 +52,13 @@ ota:
 safe_mode:
   num_attempts: 3
   reboot_timeout: 10min
+  # k1c-mod 2026-12-16: confirm the app 10 s after boot instead of the 60 s
+  # default. The bootloader runs a freshly flashed app in the
+  # ESP_OTA_IMG_PENDING_VERIFY state and rolls back to the previous app as soon
+  # as that app resets. With the 60 s default the new app was still
+  # unconfirmed when it reset (~25 s after boot), so every update was rolled
+  # back and the unit kept running the old firmware.
+  boot_is_good_after: 10s
 
 wifi:
   ssid: !secret wifi_ssid
