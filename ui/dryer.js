@@ -1,3 +1,39 @@
+// ---------------------------------------------------------------------------
+// Viewport fix for phones.
+//
+// ESPHome's web_server v2 index shell has no <meta name="viewport">: the
+// stock ESPHome dashboard injects that tag from its own JavaScript, and this
+// custom dashboard replaces it. Without the tag iOS Safari falls back to a
+// 980 px wide layout viewport and scales the whole page down, so the
+// dashboard renders tiny inside a narrow column on a phone.
+//
+// Two steps: inject the tag for browsers that honour it, and when the
+// browser still uses the wide fallback viewport, zoom the page back to the
+// real screen width so the layout matches a native mobile viewport.
+// ---------------------------------------------------------------------------
+(() => {
+  const meta = document.createElement("meta");
+  meta.name = "viewport";
+  meta.content = "width=device-width, initial-scale=1";
+  document.head.appendChild(meta);
+
+  let lastK = 0;
+  const fit = () => {
+    const layout = window.innerWidth;                       // 980 px when the meta tag is ignored
+    const screen = window.visualViewport ? window.visualViewport.width : layout;
+    const k = layout >= 900 && screen > 0 ? layout / screen : 1;
+    if (Math.abs(k - lastK) < 0.02) return;                  // ignore pinch-zoom jitter
+    lastK = k;
+    const root = document.documentElement;
+    root.classList.toggle("zoomed", k > 1.15);
+    if (k > 1.15) root.style.setProperty("--k", k.toFixed(4));
+    else root.style.removeProperty("--k");
+  };
+  fit();
+  setTimeout(fit, 150);                                      // re-check once the meta tag took effect
+  addEventListener("resize", () => setTimeout(fit, 80));
+})();
+
 const $ = (id) => document.getElementById(id);
 
 const S = {
