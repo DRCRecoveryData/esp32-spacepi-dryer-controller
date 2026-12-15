@@ -34,10 +34,20 @@ logger:
 api:
   encryption:
     key: !secret api_encryption_key
+  # Fork 2026-12-16: disable the 15 minute reboot that ESPHome performs when no
+  # native API client is connected. On a long drying cycle that watchdog
+  # restarted the ESP32 and reset the timer (symptom: the cycle never reached
+  # its target and the chamber kept re-heating from room temperature).
+  reboot_timeout: 0s
 
 ota:
   - platform: esphome
     password: !secret ota_password
+  # Web OTA: upload a new firmware through the web dashboard (POST /update)
+  # without knowing the OTA password. This is the escape hatch for units whose
+  # ota_password is unknown - the stock display board cannot be flashed over
+  # USB from the ESPHome side, so the first update has to arrive over WiFi.
+  - platform: web_server
 
 safe_mode:
   num_attempts: 3
@@ -334,7 +344,7 @@ number:
     restore_value: true
     initial_value: 50
     min_value: 35
-    max_value: 55
+    max_value: 75
     step: 1
     unit_of_measurement: "C"
   - platform: template
@@ -378,7 +388,7 @@ number:
     restore_value: true
     initial_value: 0
     min_value: 0
-    max_value: 25
+    max_value: 40
     step: 1
     unit_of_measurement: "%"
     entity_category: config
@@ -525,10 +535,22 @@ interval:
             id(g_bl_on) = false;
           }
           const float TARGET_MIN = 35.0f;
-          const float TARGET_MAX_NTC = 55.0f, TARGET_MAX_BME = 48.0f;
-          const float SAFE_NTC = 58.0f, SAFE_BME = 52.0f;
-          const float DUTY_NTC = 25.0f, DUTY_BME = 15.0f;
-          const float RATE = 6.0f;
+          // Fork 2026-12-16: the BME280-only column is raised to the ABS-GF
+          // profile (target up to 75 C, duty cap 40 %, hard cut 78 C). Reason:
+          // this unit has no working stock NTC (it reads ~230 C, i.e. an open
+          // divider), so the firmware always runs the BME280-only column, and
+          // the upstream 48 C / 15 % cap is far below the ABS-GF drying
+          // profile (Creality material DB: 75 C for 8 h, filament spec 70-80 C).
+          // The control loop stays closed-loop on the BME280: duty is capped,
+          // the cut is 78 C, and a lost BME280 raises SENSOR LOST -> heater off.
+          //
+          // The NTC column keeps the upstream conservative limits
+          // (55 C target / 58 C cut / 25 % duty / 6 C per minute rate limit),
+          // so a unit with a working thermistor is unaffected by this fork.
+          const float TARGET_MAX_NTC = 55.0f, TARGET_MAX_BME = 75.0f;
+          const float SAFE_NTC = 58.0f, SAFE_BME = 78.0f;
+          const float DUTY_NTC = 25.0f, DUTY_BME = 40.0f;
+          const float RATE_NTC = 6.0f, RATE_BME = 12.0f;
           float bme = id(bme_temp).state;
           float ntc = id(ntc_temp).state;
           bool bme_ok = !isnan(bme) && bme > -10 && bme < 90;
@@ -536,6 +558,8 @@ interval:
           float tmax = ntc_ok ? TARGET_MAX_NTC : TARGET_MAX_BME;
           float safe = ntc_ok ? SAFE_NTC : SAFE_BME;
           float cap = ntc_ok ? DUTY_NTC : DUTY_BME;
+          float rate = ntc_ok ? RATE_NTC : RATE_BME;
+          unsigned long warmup = ntc_ok ? 300000UL : 600000UL;
           float t = NAN;
           if (ntc_ok) t = ntc;
           if (bme_ok) t = isnan(t) ? bme : fmaxf(t, bme);
@@ -626,8 +650,10 @@ interval:
             if (!isnan(id(g_prev)) && id(g_duty) > 0) {
               float d = t - id(g_prev);
               // warm-up ramps the air fast; only police rate/stuck once settled
-              if (now - id(g_manual_start) > 300000UL) {
-                if (d > RATE) { if (++id(g_rise) >= 2) { id(fault_script).execute("RATE"); return; } }
+              // Fork 2026-12-16: 5 -> 10 min on the BME280-only column (the
+              // chamber now has to climb 48 -> 75 C); the NTC column keeps 5 min.
+              if (now - id(g_start) > warmup && now - id(g_manual_start) > warmup) {
+                if (d > rate) { if (++id(g_rise) >= 2) { id(fault_script).execute("RATE"); return; } }
                 else id(g_rise) = 0;
                 if (ntc_ok && fabsf(d) < 0.1f) { if (++id(g_stuck) >= 10) { id(fault_script).execute("SENSOR STUCK"); return; } }
                 else id(g_stuck) = 0;
